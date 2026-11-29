@@ -17,6 +17,8 @@ namespace BackloggdSync
         private static readonly ILogger Logger = LogManager.GetLogger("BackloggdSync");
 
         private PluginSettings _settings;
+        private readonly object _editLock = new object();
+        private System.Threading.CancellationTokenSource _editDebounceCts;
 
         /// <summary>Estado do jogo selecionado, lido pelo tema (ver ThemeState).</summary>
         public ThemeState Theme { get; } = new ThemeState();
@@ -78,7 +80,7 @@ namespace BackloggdSync
                 pendingTotal = items.Length;
                 foreach (var p in items) if (p.GameId == gid) pendingGame++;
                 var linked = link != null && link.BackloggdId > 0;
-                Theme.Update(!string.IsNullOrEmpty(_settings.Username), linked, link != null && link.Ignored,
+                Theme.Update(!string.IsNullOrEmpty(_settings.Username), linked, Engine.IsFilteredOut(game),
                     linked ? link.Title : "", pendingGame, pendingTotal, _settings.Username);
             }
             catch (Exception ex)
@@ -125,13 +127,74 @@ namespace BackloggdSync
 
         public override void OnApplicationStarted(OnApplicationStartedEventArgs args)
         {
-            if (Engine.PendingCount > 0 && !string.IsNullOrEmpty(_settings.Username)) RunQueueInBackground(15000);
+            PlayniteApi.Database.Games.ItemUpdated += OnGamesUpdated;
+
+            if (!string.IsNullOrEmpty(_settings.Username))
+            {
+                if (_settings.SyncUninstalledGames && !_settings.LibraryScanDone)
+                {
+                    Engine.EnqueueLibraryGames();
+                    _settings.LibraryScanDone = true;
+                    _settings.Save();
+                }
+                if (Engine.ActionablePendingCount > 0) RunQueueInBackground(15000);
+            }
 
             Task.Run(async () =>
             {
                 await Task.Delay(20000);
                 Updates.CheckForUpdates(false);
             });
+        }
+
+        public override void OnApplicationStopped(OnApplicationStoppedEventArgs args)
+        {
+            PlayniteApi.Database.Games.ItemUpdated -= OnGamesUpdated;
+            lock (_editLock)
+            {
+                if (_editDebounceCts != null) { try { _editDebounceCts.Cancel(); _editDebounceCts.Dispose(); } catch { } _editDebounceCts = null; }
+            }
+            Engine.RequestStop();
+        }
+
+        private void OnGamesUpdated(object sender, ItemUpdatedEventArgs<Game> args)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(_settings.Username) || args == null || args.UpdatedItems == null) return;
+                bool queued = false;
+                foreach (var item in args.UpdatedItems)
+                {
+                    var g = item.NewData;
+                    if (g == null || !Engine.HasPendingEdit(g)) continue;
+                    Engine.Enqueue(g.Id, null, 0);
+                    queued = true;
+                }
+                if (!queued) return;
+
+                System.Threading.CancellationTokenSource cts;
+                lock (_editLock)
+                {
+                    if (_editDebounceCts != null) { try { _editDebounceCts.Cancel(); _editDebounceCts.Dispose(); } catch { } }
+                    _editDebounceCts = new System.Threading.CancellationTokenSource();
+                    cts = _editDebounceCts;
+                }
+                var token = cts.Token;
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(2500, token);
+                        if (!token.IsCancellationRequested) await Engine.RunAsync();
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex) { Logger.Error(ex, "[BLS] Debounced edit sync failed: " + ex.Message); }
+                });
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "[BLS] OnGamesUpdated failed: " + ex.Message);
+            }
         }
 
         public override void OnGameStopped(OnGameStoppedEventArgs args)
@@ -141,8 +204,7 @@ namespace BackloggdSync
                 var game = args == null ? null : args.Game;
                 if (game == null || !_settings.AutoSyncOnStop) return;
 
-                var link = Engine.GetLink(game.Id);
-                if (link != null && link.Ignored) return;
+                if (Engine.IsFilteredOut(game)) return;
 
                 bool queued = false;
                 if (_settings.SyncPlaytime)
@@ -221,7 +283,7 @@ namespace BackloggdSync
             {
                 MenuSection = "@Backloggd Sync",
                 Description = L.T("menu.sendpending"),
-                Action = a => { Engine.RetryUnlinked(); RunQueueInBackground(0); }
+                Action = a => RunQueueInBackground(0)
             };
 
 #if PERSONAL
@@ -319,7 +381,7 @@ namespace BackloggdSync
             string err = null;
             PlayniteApi.Dialogs.ActivateGlobalProgress(p =>
             {
-                try { hits = Engine.SearchAsync(query).GetAwaiter().GetResult(); }
+                try { hits = Engine.SearchWithCoversAsync(query).GetAwaiter().GetResult(); }
                 catch (Exception ex) { err = ex.Message; }
             }, new GlobalProgressOptions(L.T("link.searching")));
             error = err;
@@ -327,7 +389,7 @@ namespace BackloggdSync
         }
 
         /// <summary>
-        /// Vínculo manual. Já busca pelo nome do jogo e mostra as versões encontradas (com ano) para você escolher;
+        /// Vínculo manual. Já busca pelo nome do jogo e mostra as versões encontradas (com ano e capa) para você escolher;
         /// dá para refazer a busca com outro nome.
         /// </summary>
         public void LinkGame(Game game)
@@ -335,40 +397,43 @@ namespace BackloggdSync
             try
             {
                 var query = game.Name;
-                GameHit hit = null;
+                string error;
+                var hits = SearchWithProgress(query, out error);
+                if (error != null) { PlayniteApi.Dialogs.ShowErrorMessage(error, "Backloggd Sync"); return; }
 
-                while (hit == null)
+                if (hits.Count == 0)
                 {
-                    string error;
-                    var hits = SearchWithProgress(query, out error);
-                    if (error != null) { PlayniteApi.Dialogs.ShowErrorMessage(error, "Backloggd Sync"); return; }
-
-                    if (hits.Count == 0)
+                    var cleaned = SyncEngine.CleanTitleForSearch(query);
+                    if (!string.IsNullOrEmpty(cleaned) && !string.Equals(cleaned, query, StringComparison.OrdinalIgnoreCase))
                     {
-                        var ask = PlayniteApi.Dialogs.SelectString(L.T("link.none") + "\n\n" + L.T("link.prompt"), L.T("link.title"), query);
-                        if (ask == null || !ask.Result || string.IsNullOrWhiteSpace(ask.SelectedString)) return;
-                        query = ask.SelectedString;
-                        continue;
+                        query = cleaned;
+                        hits = SearchWithProgress(query, out error);
+                        if (error != null) { PlayniteApi.Dialogs.ShowErrorMessage(error, "Backloggd Sync"); return; }
                     }
-
-                    var options = hits.Select(h => new GenericItemOption(h.ToString(), "backloggd.com/games/" + h.Slug)).ToList();
-                    var other = new GenericItemOption(L.T("link.other"), "");
-                    options.Add(other);
-
-                    var year = game.ReleaseDate.HasValue ? " (" + game.ReleaseDate.Value.Year + ")" : "";
-                    var chosen = PlayniteApi.Dialogs.ChooseItemWithSearch(options, q => options, query, L.T("link.pick", game.Name + year));
-                    if (chosen == null) return;
-
-                    if (chosen == other)
-                    {
-                        var ask = PlayniteApi.Dialogs.SelectString(L.T("link.prompt"), L.T("link.title"), query);
-                        if (ask == null || !ask.Result || string.IsNullOrWhiteSpace(ask.SelectedString)) return;
-                        query = ask.SelectedString;
-                        continue;
-                    }
-
-                    hit = hits[options.IndexOf(chosen)];
                 }
+
+                while (hits.Count == 0)
+                {
+                    var ask = PlayniteApi.Dialogs.SelectString(L.T("link.none") + "\n\n" + L.T("link.prompt"), L.T("link.title"), query);
+                    if (ask == null || !ask.Result || string.IsNullOrWhiteSpace(ask.SelectedString)) return;
+                    query = ask.SelectedString;
+                    hits = SearchWithProgress(query, out error);
+                    if (error != null) { PlayniteApi.Dialogs.ShowErrorMessage(error, "Backloggd Sync"); return; }
+                }
+
+                var year = game.ReleaseDate.HasValue ? " (" + game.ReleaseDate.Value.Year + ")" : "";
+                var hit = LinkPickerWindow.Show(PlayniteApi, L.T("link.pick", game.Name + year), query, hits, q =>
+                {
+                    string err;
+                    var res = SearchWithProgress(q, out err);
+                    if (err != null)
+                    {
+                        PlayniteApi.Dialogs.ShowErrorMessage(err, "Backloggd Sync");
+                        return null;
+                    }
+                    return res;
+                });
+                if (hit == null) return;
 
                 Engine.SetLink(game.Id, hit);
                 RefreshTheme(game);

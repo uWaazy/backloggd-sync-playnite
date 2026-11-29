@@ -57,6 +57,7 @@ namespace BackloggdSync
             ["status.user"] = new[] { "Conectado como {0}", "Connected as {0}", "Conectado como {0}" },
             ["status.pending"] = new[] { "{0} envio(s) pendente(s)", "{0} pending item(s)", "{0} envío(s) pendiente(s)" },
             ["status.sending"] = new[] { "enviando...", "sending...", "enviando..." },
+            ["status.sending.progress"] = new[] { "enviando {0}/{1} ({2}%)...", "sending {0}/{1} ({2}%)...", "enviando {0}/{1} ({2}%)..." },
             ["status.checking"] = new[] { "Verificando...", "Checking...", "Verificando..." },
             ["btn.login"] = new[] { "Entrar no Backloggd", "Sign in to Backloggd", "Iniciar sesión en Backloggd" },
             ["btn.check"] = new[] { "Verificar conexão", "Check connection", "Verificar conexión" },
@@ -66,6 +67,7 @@ namespace BackloggdSync
             ["opt.status"] = new[] { "Enviar o status (Jogado, Jogando, Backlog)", "Send status (Played, Playing, Backlog)", "Enviar el estado (Jugado, Jugando, Backlog)" },
             ["opt.master"] = new[] { "Marcar o troféu (Mastered) quando todas as conquistas estiverem desbloqueadas", "Set the trophy (Mastered) when all achievements are unlocked", "Marcar el trofeo (Mastered) cuando todos los logros estén desbloqueados" },
             ["opt.rating"] = new[] { "Enviar a nota (Avaliação do usuário do Playnite)", "Send rating (Playnite user score)", "Enviar la nota (puntuación de usuario de Playnite)" },
+            ["opt.reviews"] = new[] { "Sincronizar reviews/comentários (Notas do Playnite ↔ Backloggd)", "Sync reviews/comments (Playnite Notes ↔ Backloggd)", "Sincronizar reseñas/comentarios (Notas de Playnite ↔ Backloggd)" },
             ["opt.note"] = new[]
             {
                 "O tempo vai para um Log chamado \"Playnite\" no diário do jogo; seus outros Logs nunca são alterados. Cada envio é conferido relendo o site e, se algo falhar, fica na fila para nova tentativa.",
@@ -118,7 +120,49 @@ namespace BackloggdSync
             ["btn.diag"] = new[] { "Exportar diagnóstico", "Export diagnostics", "Exportar diagnóstico" },
             ["diag.saved"] = new[] { "Diagnóstico salvo em:\n{0}\n({1} linha(s) de log). Confira o arquivo antes de enviar.", "Diagnostics saved to:\n{0}\n({1} log line(s)). Review the file before sharing.", "Diagnóstico guardado en:\n{0}\n({1} línea(s) de registro). Revisa el archivo antes de compartirlo." },
             ["diag.empty"] = new[] { "Diagnóstico salvo em:\n{0}\n(nenhum registro [BLS] encontrado no extensions.log).", "Diagnostics saved to:\n{0}\n(no [BLS] entries found in extensions.log).", "Diagnóstico guardado en:\n{0}\n(no se encontraron entradas [BLS] en extensions.log)." },
-            ["diag.error"] = new[] { "Não foi possível gerar o diagnóstico: {0}", "Could not export diagnostics: {0}", "No se pudo exportar el diagnóstico: {0}" }
+            ["diag.error"] = new[] { "Não foi possível gerar o diagnóstico: {0}", "Could not export diagnostics: {0}", "No se pudo exportar el diagnóstico: {0}" },
+            ["opt.uninstalled"] = new[] { "Incluir jogos não instalados na sincronização", "Include uninstalled games in sync", "Incluir juegos no instalados en la sincronización" },
+            ["badge.beta"] = new[] { "BETA", "BETA", "BETA" },
+            ["opt.uninstalled.note"] = new[]
+            {
+                "Função em BETA: quando marcado, jogos não instalados da biblioteca entram na varredura automática e manual, respeitando as mesmas regras de comparação e sem sobrescrever dados iguais ou maiores no Backloggd.",
+                "BETA feature: when enabled, uninstalled library games are included in automatic and manual scans, following the same comparison rules without overwriting equal or higher values on Backloggd.",
+                "Función en BETA: cuando está marcado, los juegos no instalados de la biblioteca se incluyen en los análisis automáticos y manuales, respetando las mismas reglas de comparación y sin sobrescribir datos iguales o mayores en Backloggd."
+            },
+            ["btn.synclibrary"] = new[] { "Sincronizar biblioteca agora", "Sync library now", "Sincronizar biblioteca ahora" },
+            ["libsync.running"] = new[] { "Sincronizando biblioteca com o Backloggd...", "Syncing library with Backloggd...", "Sincronizando biblioteca con Backloggd..." },
+            ["libsync.progress"] = new[] { "Sincronizando ({0}/{1}): {2}", "Syncing ({0}/{1}): {2}", "Sincronizando ({0}/{1}): {2}" },
+            ["libsync.busy"] = new[] { "Já existe uma sincronização em andamento. Aguarde terminar e tente novamente.", "A sync is already in progress. Wait for it to finish and try again.", "Ya hay una sincronización en curso. Espera a que termine e inténtalo de nuevo." },
+            ["libsync.none"] = new[] { "Nenhum jogo pendente para sincronizar na biblioteca.", "No pending games to sync in the library.", "No hay juegos pendientes para sincronizar en la biblioteca." },
+            ["libsync.summary"] = new[]
+            {
+                "Sincronização da biblioteca concluída.\n\nAnalisados: {0}\nEnviados: {1}\nAguardando vínculo: {2}\nFalhas: {3}",
+                "Library sync finished.\n\nScanned: {0}\nSynced: {1}\nNeeds link: {2}\nFailed: {3}",
+                "Sincronización de la biblioteca completada.\n\nAnalizados: {0}\nEnviados: {1}\nPendientes de vínculo: {2}\nFallos: {3}"
+            },
+            ["libsync.cancelled"] = new[] { "\n\n(Operação cancelada pelo usuário.)", "\n\n(Cancelled by user.)", "\n\n(Operación cancelada por el usuario.)" },
+            ["status.synced"] = new[] { "último envio: {0} concluído(s)", "last send: {0} synced", "último envío: {0} sincronizado(s)" },
+            ["opt.ignoresoftware"] = new[]
+            {
+                "Ignorar aplicativos/softwares (gêneros como Utilities, Software, Design & Illustration)",
+                "Ignore apps/software (genres such as Utilities, Software, Design & Illustration)",
+                "Ignorar aplicaciones/software (géneros como Utilities, Software, Design & Illustration)"
+            },
+            ["opt.ignorednames"] = new[]
+            {
+                "Jogos/aplicativos que nunca devem ser vinculados ou enviados (nomes separados por vírgula):",
+                "Games/apps that must never be linked or sent (names separated by commas):",
+                "Juegos/aplicaciones que nunca deben vincularse ni enviarse (nombres separados por comas):"
+            },
+            ["opt.pullhours"] = new[]
+            {
+                "Trazer horas maiores do Backloggd para o Playnite (e sessões para o GameActivity)",
+                "Pull higher hours from Backloggd into Playnite (and sessions into GameActivity)",
+                "Traer horas mayores de Backloggd a Playnite (y sesiones a GameActivity)"
+            },
+            ["link.searchbtn"] = new[] { "Buscar", "Search", "Buscar" },
+            ["link.select"] = new[] { "Selecionar", "Select", "Seleccionar" },
+            ["link.cancel"] = new[] { "Cancelar", "Cancel", "Cancelar" }
         };
     }
 }

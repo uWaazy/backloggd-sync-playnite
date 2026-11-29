@@ -1,7 +1,7 @@
 Id: 59963214-572c-4467-9a24-625b20d7f53d
-Name: Backloggd Sync (Beta)
+Name: Backloggd Sync
 Author: uWaazy
-Version: 0.4.4
+Version: 0.4.5
 Module: BackloggdSync.dll
 Type: GenericPlugin
 Icon: Resources/pluginicon.png
@@ -12,5 +12,5 @@ Links:
     Url: https://github.com/uWaazy/backloggd-sync-playnite/issues
   - Name: Support on Ko-fi
     Url: https://ko-fi.com/uWaazy
-Description: BETA - Sends your Playnite playtime (one journal session per day), status and rating to your Backloggd account. Unofficial and not affiliated with Backloggd.
+Description: Sends your Playnite playtime (one journal session per day), status and rating to your Backloggd account. Unofficial and not affiliated with Backloggd.
 RequiredApiVersion: 5.0.0

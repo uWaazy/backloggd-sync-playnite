@@ -16,6 +16,7 @@ namespace BackloggdSync
         public string Slug { get; set; }
         public string Title { get; set; }
         public string Year { get; set; }
+        public string CoverUrl { get; set; } = "";
 
         public override string ToString() { return string.IsNullOrEmpty(Year) ? Title : Title + " (" + Year + ")"; }
     }
@@ -179,6 +180,35 @@ namespace BackloggdSync
             return list.Where(h => h.Id > 0).ToList();
         }
 
+        public async Task<List<GameHit>> SearchWithCoversAsync(string query)
+        {
+            var hits = await SearchAsync(query);
+            if (hits.Count == 0) return hits;
+
+            try
+            {
+                var r = await _web.SendAsync("GET", "/search/results.turbo_stream?page=1&query=" + Enc(query.Trim()) + "&type=games", null, true);
+                if (r.Ok && !string.IsNullOrEmpty(r.Text))
+                {
+                    var covers = new Dictionary<int, string>();
+                    foreach (Match m in Regex.Matches(r.Text, @"game_id=""(\d+)""[^>]*>[\s\S]{0,400}?src=""(https://images\.igdb\.com/[^""]+)""", RegexOptions.IgnoreCase))
+                    {
+                        int id;
+                        if (int.TryParse(m.Groups[1].Value, out id) && !covers.ContainsKey(id))
+                            covers[id] = m.Groups[2].Value;
+                    }
+                    foreach (var h in hits)
+                    {
+                        string url;
+                        if (covers.TryGetValue(h.Id, out url)) h.CoverUrl = url;
+                    }
+                }
+            }
+            catch { }
+
+            return hits;
+        }
+
         public static string Normalize(string s)
         {
             if (string.IsNullOrWhiteSpace(s)) return "";
@@ -292,6 +322,71 @@ namespace BackloggdSync
             return (string)t ?? "";
         }
 
+        public static int ReadSitePlaytime(JObject root, out SortedDictionary<DateTime, int> datedMinutes)
+        {
+            datedMinutes = new SortedDictionary<DateTime, int>();
+            if (root == null) return 0;
+
+            var pts = root["playthroughs"] as JObject;
+            if (pts != null)
+            {
+                foreach (var p in pts.Properties())
+                {
+                    var pt = p.Value as JObject;
+                    if (pt == null) continue;
+                    var pd = pt["play_dates"] as JArray;
+                    if (pd == null) continue;
+                    foreach (var d in pd)
+                    {
+                        var o = d as JObject;
+                        if (o == null) continue;
+                        DateTime dt;
+                        if (!DateTime.TryParseExact((string)o["range_start_date"], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt)) continue;
+                        int m = MinutesOf(o);
+                        if (m <= 0) continue;
+                        int cur;
+                        datedMinutes.TryGetValue(dt.Date, out cur);
+                        datedMinutes[dt.Date] = cur + m;
+                    }
+                }
+            }
+
+            var gl = root["game_log"] as JObject;
+            int total = gl == null ? 0 : (int)Math.Round(DecimalOr(gl["total_hours"]) * 60m + DecimalOr(gl["total_minutes"]), MidpointRounding.AwayFromZero);
+            if (total <= 0 && datedMinutes.Count > 0) total = datedMinutes.Values.Sum();
+            return Math.Max(0, total);
+        }
+
+        public static int ReadSiteRating(JObject root)
+        {
+            var gl = root == null ? null : root["game_log"] as JObject;
+            if (gl == null || gl["rating"] == null || gl["rating"].Type == JTokenType.Null) return 0;
+            int r = (int)Math.Round(DecimalOr(gl["rating"]), MidpointRounding.AwayFromZero);
+            return r >= 1 && r <= 10 ? r : 0;
+        }
+
+        public static string ReadSiteReview(JObject root)
+        {
+            var mine = FindOurPlaythrough(root);
+            if (mine != null)
+            {
+                var r = Str(mine["review"]).Trim();
+                if (r.Length > 0) return r;
+            }
+            var pts = root == null ? null : root["playthroughs"] as JObject;
+            if (pts != null)
+            {
+                foreach (var p in pts.Properties())
+                {
+                    var o = p.Value as JObject;
+                    if (o == null) continue;
+                    var r = Str(o["review"]).Trim();
+                    if (r.Length > 0) return r;
+                }
+            }
+            return "";
+        }
+
         private static string Whole(JToken t)
         {
             if (t == null || t.Type == JTokenType.Null) return "";
@@ -337,7 +432,7 @@ namespace BackloggdSync
         /// Grava vários dias de uma vez no Log "Playnite" (cada dia passa a ter exatamente o valor pedido). Dias que já
         /// estão certos são ignorados. Depois relê o site e confere todos.
         /// </summary>
-        public async Task<DaysResult> UpsertDaysAsync(int gameId, string slug, SortedDictionary<DateTime, int> targets, int? platformId = null, bool? masterValue = null)
+        public async Task<DaysResult> UpsertDaysAsync(int gameId, string slug, SortedDictionary<DateTime, int> targets, int? platformId = null, bool? masterValue = null, string reviewText = null)
         {
             await EnsureUserIdAsync(gameId, slug);
 
@@ -361,8 +456,10 @@ namespace BackloggdSync
             bool fixMaster = masterValue.HasValue && mine != null &&
                 string.Equals(Str(mine["is_master"]), "true", StringComparison.OrdinalIgnoreCase) != masterValue.Value;
 
+            bool fixReview = reviewText != null && (mine == null ? reviewText.Length > 0 : !string.Equals(Str(mine["review"]).Trim(), reviewText.Trim(), StringComparison.Ordinal));
+
             var result = new DaysResult { Changed = todo.Count, Verified = true, MasterOk = masterValue.HasValue && mine != null && !fixMaster };
-            if (todo.Count == 0 && !fixMaster) return result;
+            if (todo.Count == 0 && !fixMaster && !fixReview) return result;
 
             var firstDay = todo.Count > 0 ? todo.Keys.First() : DateTime.Today;
             var firstKey = firstDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -392,6 +489,7 @@ namespace BackloggdSync
                     // Plataforma do site: só preenche se o Log ainda não tem uma (nunca troca a que você escolheu).
                     if (k == "platform" && platformId.HasValue && string.IsNullOrEmpty(val)) val = platformId.Value.ToString(CultureInfo.InvariantCulture);
                     if (k == "is_master" && fixMaster) val = masterValue.Value ? "true" : "false";
+                    if (k == "review" && fixReview) val = reviewText;
                     add("playthroughs[0][" + k + "]", val);
                 }
 
@@ -410,7 +508,7 @@ namespace BackloggdSync
                 add("playthroughs[0][title]", PlaythroughTitle);
                 add("playthroughs[0][rating]", "NaN"); // o próprio site envia NaN quando o Log não tem nota
                 add("playthroughs[0][sync_sessions]", "true");
-                add("playthroughs[0][review]", "");
+                add("playthroughs[0][review]", fixReview ? reviewText : "");
                 add("playthroughs[0][review_spoilers]", "false");
                 add("playthroughs[0][platform]", platformId.HasValue ? platformId.Value.ToString(CultureInfo.InvariantCulture) : "");
                 add("playthroughs[0][hours_played]", "");
